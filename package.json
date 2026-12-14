@@ -1,0 +1,13 @@
+
+{
+  "name": "iliya-call",
+  "version": "1.0.0",
+  "description": "Iliya Call - Video and Voice Calling",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
+}

@@ -1,0 +1,476 @@
+
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>iliya call</title>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #10131c;
+      color: white;
+      font-family: Arial, sans-serif;
+      padding: 25px 15px;
+    }
+
+    .app {
+      width: min(100%, 440px);
+      margin: 50px auto;
+      padding: 25px;
+      background: #1b2030;
+      border: 1px solid #30394f;
+      border-radius: 22px;
+    }
+
+    h1 { text-align: center; font-size: 34px; }
+    h1 span { color: #62a8ff; }
+    p { color: #aab4c8; }
+
+    input {
+      width: 100%;
+      padding: 14px;
+      margin-top: 15px;
+      border-radius: 12px;
+      border: 1px solid #39465d;
+      background: #111827;
+      color: white;
+      font-size: 16px;
+    }
+
+    button {
+      width: 100%;
+      padding: 14px;
+      margin-top: 14px;
+      border: 0;
+      border-radius: 12px;
+      background: #3478ed;
+      color: white;
+      font-size: 16px;
+      cursor: pointer;
+    }
+
+    .secondary { background: #30394f; }
+
+    .user {
+      background: #252e40;
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-top: 10px;
+    }
+
+    .status {
+      color: #55d68b;
+      font-size: 13px;
+    }
+
+    .hidden { display: none; }
+
+    #message {
+      color: #ff7777;
+      text-align: center;
+    }
+
+    #connectionStatus {
+      font-size: 13px;
+      text-align: center;
+    }
+  </style>
+</head>
+
+<body>
+  <main class="app">
+    <h1>iliya <span>call</span></h1>
+
+    <section id="login">
+      <p style="text-align:center">
+        به ایلیا کال خوش آمدید
+      </p>
+
+      <p>یک نام مستعار انتخاب کن:</p>
+
+      <input
+        id="username"
+        maxlength="20"
+        placeholder="نام مستعار..."
+      >
+
+      <button onclick="enterApp()">
+        ورود به ایلیا کال
+      </button>
+
+      <p id="message"></p>
+    </section>
+
+    <section id="home" class="hidden">
+      <h2>سلام <span id="myName"></span> 👋</h2>
+
+      <p>به صفحه اصلی ایلیا کال خوش آمدی.</p>
+
+      <hr style="border-color:#30394f">
+
+      <h3>🟢 افراد آنلاین</h3>
+
+      <p id="connectionStatus">در حال اتصال...</p>
+
+      <div id="usersList">
+        <p>در انتظار دریافت فهرست کاربران...</p>
+      </div>
+<button onclick="startCamera()">
+    🎥 روشن کردن دوربین
+</button><label for="cameraQuality">کیفیت دوربین:</label>
+
+<select id="cameraQuality">
+    <option value="360">360p</option>
+    <option value="720" selected>720p HD</option>
+    <option value="1080">1080p Full HD</option>
+</select>
+      <button class="secondary" onclick="logout()">
+        خروج از صفحه
+      </button>
+    </section>
+  </main>
+  <div class="video-container">
+
+    <video id="localVideo"
+           autoplay
+           muted
+           playsinline></video>
+
+   <video id="remoteVideo"
+       autoplay
+       playsinline></video>
+
+</div>
+<audio id="remoteAudio" autoplay></audio>
+  <script>
+let socket = null;
+let myName = "";
+let users = [];
+let peerConnection = null;
+let localStream = null;
+let currentPeerId = null;
+let currentPeerName = "";
+let pendingCandidates = [];
+
+function sendSignal(type, target, payload = null) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    alert("اتصال به سرور برقرار نیست.");
+    return;
+  }
+
+  socket.send(JSON.stringify({
+    type,
+    target,
+    payload
+  }));
+}
+
+function enterApp() {
+  const name = document.getElementById("username").value.trim();
+
+  if (!name) {
+    document.getElementById("message").textContent =
+      "لطفاً یک نام مستعار وارد کن.";
+    return;
+  }
+
+  localStorage.setItem("iliyaName", name);
+  showHome(name);
+}
+
+function showHome(name) {
+  myName = name;
+
+  document.getElementById("login").classList.add("hidden");
+  document.getElementById("home").classList.remove("hidden");
+  document.getElementById("myName").textContent = name;
+
+  connectToServer(name);
+}
+
+function connectToServer(name) {
+  if (socket && socket.readyState <= 1) return;
+
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  socket = new WebSocket(protocol + "//" + location.host);
+
+  socket.onopen = () => {
+    socket.send(JSON.stringify({
+      type: "join",
+      name
+    }));
+
+    document.getElementById("connectionStatus").textContent =
+      "🟢 به سرور متصل شدی";
+  };
+
+  socket.onmessage = async (event) => {
+    const data = JSON.parse(event.data);
+
+    if (data.type === "users") {
+      users = data.users;
+      showUsers(users);
+    }
+
+    if (data.type === "offer") {
+      await receiveCall(data);
+    }
+
+    if (data.type === "answer" && peerConnection) {
+      await peerConnection.setRemoteDescription(data.payload);
+
+      for (const candidate of pendingCandidates) {
+        await peerConnection.addIceCandidate(candidate);
+      }
+
+      pendingCandidates = [];
+    }
+
+    if (data.type === "ice" && peerConnection) {
+      if (peerConnection.remoteDescription) {
+        await peerConnection.addIceCandidate(data.payload);
+      } else {
+        pendingCandidates.push(data.payload);
+      }
+    }
+
+    if (data.type === "hangup") {
+      endCall(false);
+      alert("تماس توسط کاربر دیگر پایان یافت.");
+    }
+  };
+
+  socket.onclose = () => {
+    document.getElementById("connectionStatus").textContent =
+      "اتصال به سرور قطع شد.";
+    endCall(false);
+  };
+}
+
+function showUsers(list) {
+  const container = document.getElementById("usersList");
+  container.replaceChildren();
+
+  if (!list.length) {
+    container.textContent = "هنوز کاربری آنلاین نیست.";
+    return;
+  }
+
+  list.forEach(user => {
+    const item = document.createElement("div");
+    item.className = "user";
+
+    const name = document.createElement("p");
+    name.textContent = user.name;
+
+    const status = document.createElement("p");
+    status.className = "status";
+    status.textContent = "🟢 آنلاین";
+
+    const button = document.createElement("button");
+    button.textContent = "📞 تماس صوتی";
+
+    button.disabled = user.name === myName || !!peerConnection;
+    button.style.opacity = button.disabled ? "0.5" : "1";
+
+    button.onclick = () => startCall(user.id, user.name);
+
+    item.append(name, status, button);
+    container.appendChild(item);
+  });
+}
+
+function createPeerConnection(targetId) {
+  currentPeerId = targetId;
+
+  peerConnection = new RTCPeerConnection({
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" }
+    ]
+  });
+
+  peerConnection.onicecandidate = event => {
+    if (event.candidate && currentPeerId) {
+      sendSignal("ice", currentPeerId, event.candidate);
+    }
+  };
+
+ peerConnection.ontrack = event => {
+  const stream = event.streams[0];
+
+  document.getElementById("remoteAudio").srcObject = stream;
+  document.getElementById("remoteVideo").srcObject = stream;
+
+  document.getElementById("remoteAudio").play().catch(() => {});
+  document.getElementById("remoteVideo").play().catch(() => {});
+};
+
+  peerConnection.onconnectionstatechange = () => {
+    if (
+      peerConnection &&
+      ["failed", "disconnected", "closed"].includes(
+        peerConnection.connectionState
+      )
+    ) {
+      endCall(false);
+    }
+  };
+
+  return peerConnection;
+}
+
+async function startCall(id, name) {
+  if (peerConnection) return;
+
+  try {
+    currentPeerName = name;
+
+   localStream = await navigator.mediaDevices.getUserMedia({
+    audio: true,
+    video: true
+});
+
+document.getElementById("localVideo").srcObject = localStream;
+    const pc = createPeerConnection(id);
+
+    localStream.getTracks().forEach(track => {
+      pc.addTrack(track, localStream);
+    });
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    sendSignal("offer", id, pc.localDescription);
+
+    alert("درخواست تماس برای " + name + " ارسال شد.");
+
+  } catch (error) {
+    alert("امکان شروع تماس وجود ندارد: " + error.message);
+    endCall(false);
+  }
+}
+
+async function receiveCall(data) {
+  if (peerConnection) {
+    sendSignal("hangup", data.from);
+    return;
+  }
+
+  const accepted = confirm(
+    data.fromName + " با شما تماس صوتی گرفته است. قبول می‌کنی؟"
+  );
+
+  if (!accepted) {
+    sendSignal("hangup", data.from);
+    return;
+  }
+
+  try {
+    currentPeerName = data.fromName;
+
+   localStream = await navigator.mediaDevices.getUserMedia({
+    audio: true,
+    video: true
+});
+document.getElementById("localVideo").srcObject = localStream;
+
+    const pc = createPeerConnection(data.from);
+
+    localStream.getTracks().forEach(track => {
+      pc.addTrack(track, localStream);
+    });
+
+    await pc.setRemoteDescription(data.payload);
+
+    for (const candidate of pendingCandidates) {
+      await pc.addIceCandidate(candidate);
+    }
+
+    pendingCandidates = [];
+
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+
+    sendSignal("answer", data.from, pc.localDescription);
+
+    alert("تماس صوتی برقرار شد.");
+
+  } catch (error) {
+    alert("برقراری تماس ناموفق بود: " + error.message);
+    sendSignal("hangup", data.from);
+    endCall(false);
+  }
+}
+
+function endCall(notify = true) {
+  const target = currentPeerId;
+
+  if (notify && target) {
+    sendSignal("hangup", target);
+  }
+
+  if (peerConnection) {
+    peerConnection.close();
+    peerConnection = null;
+  }
+
+  if (localStream) {
+    localStream.getTracks().forEach(track => track.stop());
+    localStream = null;
+  }
+
+  const audio = document.getElementById("remoteAudio");
+  audio.srcObject = null;
+document.getElementById("localVideo").srcObject = null;
+document.getElementById("remoteVideo").srcObject = null;
+  currentPeerId = null;
+  currentPeerName = "";
+  pendingCandidates = [];
+
+  if (users.length) showUsers(users);
+}
+
+function logout() {
+  endCall(true);
+
+  localStorage.removeItem("iliyaName");
+
+  if (socket) {
+    socket.close();
+    socket = null;
+  }
+
+  document.getElementById("home").classList.add("hidden");
+  document.getElementById("login").classList.remove("hidden");
+  document.getElementById("username").value = "";
+}
+
+const savedName = localStorage.getItem("iliyaName");
+
+if (savedName) {
+  showHome(savedName);
+}
+async function startCamera() {
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: true
+        });
+
+        document.getElementById("localVideo").srcObject = stream;
+
+        localStream = stream;
+
+        console.log("دوربین فعال شد");
+    } catch (error) {
+        alert("دسترسی به دوربین امکان‌پذیر نیست: " + error.message);
+    }
+}
+  </script>
+</body>
+</html>
